@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Umbrele Pieței</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000}
+canvas{display:block;touch-action:none}
+#ochi{position:fixed;inset:0;background:#000;pointer-events:none}
+#soapta{position:fixed;left:0;right:0;bottom:6%;padding:0 16px;text-align:center;pointer-events:none;color:#f3e6c4;font:italic 19px Georgia,serif;text-shadow:0 1px 4px #000}
+</style>
+</head>
+<body>
+<div id="ochi"></div><div id="soapta"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const socket = io(), T = THREE, $ = (id) => document.getElementById(id);
+const scene = new T.Scene(); scene.background = new T.Color(0xaac7e0);
+const cam = new T.PerspectiveCamera(70, 1, 0.05, 120); cam.rotation.order = 'YXZ';
+const ren = new T.WebGLRenderer({ antialias: true }); document.body.prepend(ren.domElement);
+ren.shadowMap.enabled = true;
+function size() { ren.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }
+addEventListener('resize', size); size();
+scene.add(new T.HemisphereLight(0xfff1d6, 0x4a3626, 0.75));
+const sun = new T.DirectionalLight(0xffd9a0, 0.6); sun.position.set(6, 12, -10); sun.castShadow = true; scene.add(sun);
+const lamp = (x, y, z) => { const l = new T.PointLight(0xffb35c, 0.6, 9); l.position.set(x, y, z); scene.add(l); };
+lamp(0, 2.6, 0); lamp(7, 2.6, 1); lamp(12, 2.6, 1);
+
+const mats = {}, mat = (c) => mats[c] || (mats[c] = new T.MeshLambertMaterial({ color: c }));
+function mesh(g, c, x, y, z, p) { const m = new T.Mesh(g, mat(c)); m.position.set(x, y, z); m.receiveShadow = m.castShadow = true; (p || scene).add(m); return m; }
+const box = (w, h, d, c, x, y, z, p) => mesh(new T.BoxGeometry(w, h, d), c, x, y, z, p);
+function sign(txt, w, h, x, y, z, ry, p) {
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = Math.round(512 * h / w);
+  const tx = new T.CanvasTexture(cv), m = new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ map: tx }));
+  m.set = (t) => {
+    const g = cv.getContext('2d'), l = t.split('\n'), H = cv.height;
+    g.fillStyle = '#e8dcb8'; g.fillRect(0, 0, 512, H); g.fillStyle = '#2a1c10'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    l.forEach((s, i) => { let f = H / (l.length + 0.6); do { g.font = f + 'px Georgia'; f -= 2; } while (g.measureText(s).width > 480); g.fillText(s, 256, H * (i + 0.5) / l.length); });
+    tx.needsUpdate = true;
+  };
+  m.set(txt); m.position.set(x, y, z); m.rotation.y = ry || 0; (p || scene).add(m); return m;
+}
+
+// Obiectele cu care se poate interacționa
+const things = [];
+function use(o, hint, fn) { o.userData = { hint, fn }; things.push(o); return o; }
+let busy = true, stage = '';
+const say = (t) => { $('soapta').textContent = t; };
+
+// Sunete sintetizate (lemn, metal)
+let ac;
+function sound(f, d, type) {
+  ac = ac || new AudioContext(); const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0.15, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + d); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + d);
+}
+
+// Animații
+const anims = [];
+function tween(sec, fn) { return new Promise((res) => anims.push({ t: 0, sec, fn, res })); }
+const ease = (k) => k * k * (3 - 2 * k);
+let yaw = 0, pitch = 1.35, lastDrag = 0;
+async function walk(...pts) {
+  for (const [x, z] of pts) {
+    const a = cam.position.clone(), dx = x - a.x, dz = z - a.z, dist = Math.hypot(dx, dz);
+    if (dist < 0.05) continue;
+    const head = Math.atan2(-dx, -dz), sec = dist / 1.5; let step = 0;
+    await tween(sec, (k, dt) => {
+      cam.position.set(a.x + dx * k, 1.65 + Math.sin(k * dist * 7) * 0.025, a.z + dz * k);
+      if (performance.now() - lastDrag > 1500) {
+        yaw += Math.atan2(Math.sin(head - yaw), Math.cos(head - yaw)) * Math.min(1, dt * 4);
+        pitch *= 1 - Math.min(1, dt * 2);
+      }
+      if ((step += dt) > 0.55) { step = 0; sound(70, 0.1); }
+    });
+  }
+}
+function door(x, z, w, axis, c) {
+  const g = new T.Group(); g.position.set(x, 0, z); scene.add(g);
+  const along = axis === 'x', m = box(along ? w : 0.08, 2.3, along ? 0.08 : w, c, along ? w / 2 : 0, 1.15, along ? 0 : w / 2, g);
+  box(0.14, 0.06, 0.14, 0xc9a227, along ? w - 0.15 : 0, 1.05, along ? 0 : w - 0.15, g);
+  g.leaf = m; g.open = () => { sound(180, 0.6, 'sawtooth'); return tween(1.4, (k) => { g.rotation.y = 1.6 * ease(k); }); };
+  return g;
+}
+
+// Dormitorul
+box(8, 0.1, 8, 0x6b4428, 0, -0.05, 0); box(8, 0.1, 8, 0xd8c7a0, 0, 3.25, 0);
+box(3.4, 0.02, 3, 0x7d2f28, 0, 0.01, 0); box(2, 0.022, 1.8, 0xb58a46, 0, 0.012, 0);
+const W = 0xbfa47a;
+box(8, 3.2, 0.1, W, 0, 1.6, 4); box(0.1, 3.2, 8, W, -4, 1.6, 0);
+box(3.4, 3.2, 0.1, W, -2.3, 1.6, -4); box(3.4, 3.2, 0.1, W, 2.3, 1.6, -4); box(1.2, 0.9, 0.1, W, 0, 2.75, -4);
+box(0.1, 3.2, 4.4, W, 4, 1.6, -1.8); box(0.1, 3.2, 2.4, W, 4, 1.6, 2.8); box(0.1, 0.9, 1.2, W, 4, 2.75, 1);
+box(1.5, 0.45, 2.3, 0x4a2c18, -2.8, 0.25, 1.5); box(1.4, 0.18, 2.1, 0x8d3b30, -2.8, 0.55, 1.4);
+box(1, 0.14, 0.45, 0xefe6d2, -2.8, 0.7, 2.3); box(1.6, 1.2, 0.12, 0x4a2c18, -2.8, 0.6, 2.7);
+box(1.4, 2.4, 0.6, 0x553219, 2.8, 1.2, 3.6); box(0.4, 0.5, 0.4, 0x553219, -3.6, 0.25, 0); mesh(new T.CylinderGeometry(0.06, 0.1, 0.3, 8), 0xffc66b, -3.6, 0.65, 0);
+[-2.3, 2.3].forEach((x) => { box(1.3, 1.4, 0.04, 0xfff2c4, x, 1.7, -3.93); box(0.05, 1.4, 0.06, 0x4a2c18, x, 1.7, -3.9);
+  [-0.85, 0.85].forEach((d) => box(0.35, 2, 0.1, 0x7d2f28, x + d, 1.65, -3.85)); });
+box(1.8, 0.08, 0.9, 0x4a2c18, 1.6, 0.85, -1.8); [[0.8, -2.15], [2.4, -2.15], [0.8, -1.45], [2.4, -1.45]].forEach(([x, z]) => box(0.08, 0.85, 0.08, 0x4a2c18, x, 0.42, z));
+const paper = (t, x) => { const s = sign(t, 0.55, 0.38, x, 0.9, -1.75, 0); s.rotation.x = -1.2; s.position.y = 0.97; return s; };
+const letter = paper('Scrisoare\nDeschid o adunare', 1.2), invite = paper('Invitație\nMerg la o adunare', 2);
+const balcony = door(-0.6, -4, 1.2, 'x', 0x5a3a20), out = door(4, 0.4, 1.2, 'z', 0x5a3a20);
+
+// Balconul și centrul târgului, văzute de sus
+box(5, 0.15, 1.6, 0x8a7d6b, 0, -0.08, -4.85);
+box(5, 0.08, 0.08, 0x222222, 0, 1, -5.6); for (let x = -2.5; x <= 2.5; x += 0.25) box(0.03, 1, 0.03, 0x222222, x, 0.5, -5.6);
+const panel = sign('Camera ----', 0.9, 0.45, 1.9, 1.3, -5.5, -0.35);
+box(70, 0.2, 60, 0x9a8b72, 0, -6.1, -34); box(8, 6, 8, W, 0, -3.2, 0);
+function house(x, z, w, h, c) {
+  box(w, h, 4, c, x, -6 + h / 2, z);
+  const r = mesh(new T.ConeGeometry(w * 0.75, 2, 4), 0x8b3a2b, x, -5 + h, z); r.rotation.y = Math.PI / 4;
+  for (let i = -w / 2 + 0.7; i < w / 2; i += 1.2) for (let y = -5; y < h - 6.8; y += 1.5) box(0.5, 0.8, 4.05, 0x3a2a1c, x + i, y, z);
+}
+for (let i = -4; i <= 4; i++) { house(i * 5.5, -33 - (i & 1) * 2, 4.5, 4 + (i * i) % 3, [0xd9c7a0, 0xc99a6b, 0xb8c0a8][(i + 6) % 3]);
+  if (Math.abs(i) > 1) house(i * 5.5, -10, 4.5, 3.5, 0xcbb894); }
+box(3, 12, 3, 0xe6dcc3, 6, 0, -40); mesh(new T.ConeGeometry(2.4, 5, 4), 0x35524a, 6, 8.5, -40);
+for (let i = 0; i < 6; i++) { const x = -10 + i * 4, z = -15 - (i % 2) * 7;
+  box(2, 0.9, 1.2, 0x6b4428, x, -5.55, z); box(2.3, 0.12, 1.6, i % 2 ? 0xa33b2c : 0x2f4a35, x, -3.9, z);
+  [-0.9, 0.9].forEach((d) => box(0.08, 2, 0.08, 0x3a2a1c, x + d, -5, z)); }
+function wheel(x, y, z) { const m = mesh(new T.CylinderGeometry(0.55, 0.55, 0.12, 12), 0x3a2a1c, x, y, z); m.rotation.x = Math.PI / 2; }
+[[-6, -19], [7, -26]].forEach(([x, z]) => { box(2.4, 0.6, 1.2, 0x7a522e, x, -5.1, z); wheel(x, -5.45, z + 0.7); wheel(x, -5.45, z - 0.7); });
+const people = [];
+for (let i = 0; i < 26; i++) {
+  const g = new T.Group(); scene.add(g); g.position.set(Math.random() * 30 - 15, -6, -12 - Math.random() * 17);
+  box(0.45, 1.1, 0.3, [0x5a3a2a, 0x2f4a5a, 0x6b6b4a, 0x8a3a3a][i % 4], 0, 0.55, 0, g); box(0.3, 0.3, 0.3, 0xe0b48a, 0, 1.3, 0, g);
+  g.userData.v = Math.random() < 0.5 ? -0.5 : 0.5; people.push(g);
+}
+
+// Coridorul hanului și camera din capăt
+box(6, 0.1, 3.2, 0x5a3a20, 7, -0.05, 1); box(6, 0.1, 3.2, 0xd8c7a0, 7, 3.25, 1);
+box(6, 3.2, 0.1, 0xa8895f, 7, 1.6, -0.6); box(6, 3.2, 0.1, 0xa8895f, 7, 1.6, 2.6);
+box(0.1, 3.2, 1, W, 10, 1.6, -0.1); box(0.1, 3.2, 1, W, 10, 1.6, 2.1); box(0.1, 0.9, 1.2, W, 10, 2.75, 1);
+const inn = door(10, 0.4, 1.2, 'z', 0x3f2816);
+box(4, 0.1, 3.2, 0x6b4428, 12, -0.05, 1); box(0.1, 3.2, 3.2, W, 14, 1.6, 1);
+box(4, 3.2, 0.1, W, 12, 1.6, -0.6); box(4, 3.2, 0.1, W, 12, 1.6, 2.6);
+const nrSign = sign('Camera ????', 0.7, 0.22, -0.06, 1.75, 0.6, -Math.PI / 2, inn);
+
+// Numărul camerei: patru rotițe de alamă
+const digits = [0, 0, 0, 0];
+digits.forEach((_, i) => {
+  const d = sign('0', 0.19, 0.28, 9.93, 1.45, -0.42 + i * 0.22, -Math.PI / 2);
+  use(d, 'Rotește cifra', () => { digits[i] = (digits[i] + 1) % 10; d.set(String(digits[i])); nrSign.set('Camera ' + digits.join('')); sound(900, 0.05, 'square'); });
+});
+box(0.05, 0.6, 0.75, 0x4a2c18, 9.93, 1.3, 2.08);
+let key = null;
+[0, 1, 2].forEach((i) => {
+  const k = new T.Group(); k.position.set(9.86, 1.35, 1.85 + i * 0.23); scene.add(k);
+  const c = [0xc9a227, 0x8c8c8c, 0x8b5a2b][i];
+  mesh(new T.TorusGeometry(0.06, 0.018, 6, 14), c, 0, 0.1, 0, k).rotation.y = Math.PI / 2;
+  box(0.03, 0.22, 0.03, c, 0, -0.07, 0, k); box(0.03, 0.03, 0.08, c, 0, -0.16, 0.04, k);
+  k.children.forEach((m) => use(m, 'Ia cheia', () => {
+    if (key) key.visible = true;
+    key = k; k.visible = false; sound(1400, 0.25);
+    say('Ai cheia în mână. Potrivește numărul camerei, apoi atinge ușa.');
+  }));
+});
+
+use(inn.leaf, 'Încearcă ușa', () => {
+  if (!key) { sound(90, 0.25); return say('Ușa e încuiată. Alege o cheie.'); }
+  busy = true;
+  socket.timeout(5000).emit('verifica', digits.join(''), async (err, r) => {
+    if (err || !r.ok) {
+      for (let i = 0; i < 3; i++) { sound(110, 0.12, 'square'); await tween(0.18, (k) => { inn.rotation.y = Math.sin(k * Math.PI) * 0.04; }); }
+      say('Cheia se opintește în broască și nu se învârte.'); busy = false; return;
+    }
+    sound(600, 0.15, 'square'); say(''); await inn.open(); await walk([9.4, 1], [12.4, 1]);
+    busy = false; inRoom(digits.join(''));
+  });
+});
+
+use(letter, 'Deschide o adunare', () => {
+  busy = true; say('');
+  socket.timeout(5000).emit('creeaza', null, async (err) => {
+    if (err) { busy = false; return say('Scrisoarea nu ajunge. Mai încearcă.'); }
+    await walk([0.3, -0.5], [0, -3.2]); await balcony.open(); await walk([0, -5]);
+    stage = 'balcon'; busy = false; say('Trage cu degetul sau cu mouse-ul ca să privești târgul.');
+  });
+});
+use(invite, 'Mergi la o adunare', async () => {
+  busy = true; say(''); await walk([0.5, 0.3], [3.4, 1]); await out.open(); await walk([4.6, 1], [8.8, 1]);
+  busy = false; say('Alege o cheie și potrivește numărul camerei.');
+});
+socket.on('stare', (s) => panel.set('Camera ' + s.cod + '\nOaspeți: ' + s.jucatori.length + ' din ' + s.max));
+
+// Privirea (mouse sau deget) și atingerea obiectelor
+const ray = new T.Raycaster(), v = new T.Vector2();
+function hit(e) {
+  v.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); ray.setFromCamera(v, cam);
+  const h = ray.intersectObjects(scene.children, true).find((i) => { for (let o = i.object; o; o = o.parent) if (!o.visible) return false; return true; });
+  return h && h.distance < 4.5 && things.includes(h.object) ? h.object : null;
+}
+let down = null;
+ren.domElement.onpointerdown = (e) => { down = { x: e.clientX, y: e.clientY, move: 0 }; ren.domElement.setPointerCapture(e.pointerId); };
+ren.domElement.onpointermove = (e) => {
+  if (!down) { const o = !busy && hit(e); ren.domElement.style.cursor = o ? 'pointer' : 'grab'; if (o) say(o.userData.hint); return; }
+  const dx = e.clientX - down.x, dy = e.clientY - down.y; down.move += Math.abs(dx) + Math.abs(dy); down.x = e.clientX; down.y = e.clientY;
+  yaw += dx * 0.004; pitch = Math.max(-1.3, Math.min(1.4, pitch + dy * 0.004)); lastDrag = performance.now();
+};
+ren.domElement.onpointerup = (e) => { if (down && down.move < 8 && !busy) { const o = hit(e); if (o) o.userData.fn(); } down = null; };
+ren.domElement.onpointercancel = () => { down = null; };
+
+const clock = new T.Clock();
+ren.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  for (let i = anims.length - 1; i >= 0; i--) {
+    const a = anims[i]; a.t += dt; const k = Math.min(1, a.t / a.sec); a.fn(k, dt);
+    if (k === 1) { anims.splice(i, 1); a.res(); }
+  }
+  people.forEach((p) => { p.position.x += p.userData.v * dt; if (Math.abs(p.position.x) > 16) p.userData.v *= -1; });
+  cam.rotation.set(pitch, yaw, 0); ren.render(scene, cam);
+});
+
+// Trezirea: deschizi ochii, te ridici în capul oaselor, apoi în picioare
+cam.position.set(-2.8, 0.85, 2.2);
+(async () => {
+  await tween(3, (k) => { $('ochi').style.opacity = 1 - k + Math.sin(k * Math.PI * 3) * 0.25; });
+  await tween(2.2, (k) => { const e = ease(k); cam.position.set(-2.8, 0.85 + 0.45 * e, 2.2 - 0.6 * e); pitch = 1.35 * (1 - e) - 0.2 * e; });
+  await tween(2, (k) => { const e = ease(k); cam.position.set(-2.8 + 1.5 * e, 1.3 + 0.35 * e, 1.6 - 0.6 * e); yaw = -0.8 * e; });
+  busy = false; say('Pe masă te așteaptă o scrisoare și o invitație.');
+})();
+</script>
+<script src="js/joc.js"></script>
+</body>
+</html>
